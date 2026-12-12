@@ -11,4 +11,9 @@ class Session:
     expires_at: float
     creator: WebSocket
 
+    joiner: WebSocket | None = None
+    request_id: str | None = None
+    code: str | None = None
+    device_name: str | None = None
+
 sessions: dict[str, Session] = {}
