@@ -1,0 +1,131 @@
+from app.core.config import ICE_SERVERS
+from app.schemas.protocol import Message
+from app.services.sessions import (
+    PAIRING_TIMEOUT_SECONDS,
+    create_session,
+    request_join,
+    respond_to_join,
+)
+from app.stores.memory import sessions
+from app.websocket.connection import Connection
+from app.websocket.messages import send_error, send_message
+
+JOIN_ERROR_MESSAGES = {
+    "SESSION_NOT_FOUND": "Session not found or expired",
+    "INVALID_TOKEN": "Invalid join token",
+    "SESSION_FULL": "Session is already full",
+}
+
+
+async def handle_create_session(conn: Connection, message: Message) -> None:
+    if conn.role is not None:
+        await send_error(conn.websocket, "NOT_ALLOWED", "Session already exists")
+        return
+
+    conn.session = create_session(conn.websocket)
+    conn.role = "creator"
+    await send_message(
+        conn.websocket,
+        "SESSION_CREATED",
+        {
+            "sessionId": conn.session.session_id,
+            "joinToken": conn.session.join_token,
+            "expiresIn": PAIRING_TIMEOUT_SECONDS,
+        },
+    )
+
+
+async def handle_join_session(conn: Connection, message: Message) -> None:
+
+    if conn.role is not None:
+        await send_error(
+            conn.websocket,
+            "NOT_ALLOWED",
+            "you already assigned a role in the session",
+        )
+        return
+    session_id = message.payload.get("sessionId")
+    join_token = message.payload.get("joinToken")
+    device_name = message.payload.get("deviceName")
+
+    if not (
+        isinstance(session_id, str)
+        and isinstance(join_token, str)
+        and isinstance(device_name, str)
+        and device_name.strip() != ""
+        and len(device_name) <= 32
+    ):
+        await send_error(conn.websocket, "BAD_MESSAGE", "you cant join this session")
+        return
+
+    error = request_join(session_id, join_token, conn.websocket, device_name)
+    if error is not None:
+        await send_error(
+            conn.websocket,
+            error,
+            JOIN_ERROR_MESSAGES.get(error, "Unable to join session"),
+        )
+        return
+
+    conn.session = sessions[session_id]
+    conn.role = "joiner"
+
+    await send_message(conn.websocket, "JOIN_PENDING", {"code": conn.session.code})
+    await send_message(
+        conn.session.creator,
+        "JOIN_REQUEST",
+        {
+            "code": conn.session.code,
+            "requestId": conn.session.request_id,
+            "deviceName": conn.session.device_name,
+        },
+    )
+
+
+async def handle_join_response(conn: Connection, message: Message) -> None:
+    if conn.role != "creator" or conn.session is None:
+        await send_error(
+            conn.websocket,
+            "NOT_ALLOWED",
+            "you are not the creator or this session is no more",
+        )
+        return
+
+    request_id = message.payload.get("requestId")
+    accepted = message.payload.get("accepted")
+
+    if not (isinstance(request_id, str) and isinstance(accepted, bool)):
+        await send_error(conn.websocket, "BAD_MESSAGE", "problem in request payload")
+        return
+
+    joiner = conn.session.joiner
+
+    error = respond_to_join(conn.session, request_id, accepted)
+    if error:
+        await send_error(conn.websocket, error, "unable to respond to join request")
+        return
+
+    if accepted:
+        await send_message(
+            conn.websocket,
+            "PEER_JOINED",
+            {"role": "creator", "iceServers": ICE_SERVERS},
+        )
+
+        await send_message(
+            joiner, "PEER_JOINED", {"role": "joiner", "iceServers": ICE_SERVERS}
+        )
+
+    else:
+        await send_message(joiner, "JOIN_REJECTED", {})
+
+        await joiner.close()
+        conn.session = None
+        conn.role = None
+
+
+HANDLERS = {
+    "CREATE_SESSION": handle_create_session,
+    "JOIN_SESSION": handle_join_session,
+    "JOIN_RESPONSE": handle_join_response,
+}
