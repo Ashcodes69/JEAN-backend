@@ -49,3 +49,19 @@ def request_join(
     session.code = f"{secrets.randbelow(10000):04d}"
 
     return None
+
+
+def respond_to_join(session: Session, request_id: str, accepted: bool) -> str | None:
+
+    if session.state != "PENDING":
+        return "NOT_ALLOWED"
+    if session.request_id != request_id:
+        return "NOT_ALLOWED"
+
+    if accepted:
+        session.state = "PAIRED"
+    else:
+        session.state = "CLOSED"
+        delete_session(session.session_id)
+
+    return None

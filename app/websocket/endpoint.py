@@ -3,12 +3,14 @@ import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from app.core.config import ICE_SERVERS
 from app.schemas.protocol import Message
 from app.services.sessions import (
     PAIRING_TIMEOUT_SECONDS,
     create_session,
     delete_session,
     request_join,
+    respond_to_join,
 )
 from app.stores.memory import sessions
 
@@ -109,7 +111,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 error = request_join(session_id, join_token, websocket, device_name)
                 if error is not None:
-                    await send_error(websocket, error, "Wrong token" )
+                    await send_error(websocket, error, "Wrong token")
                     continue
 
                 session = sessions[session_id]
@@ -136,6 +138,61 @@ async def websocket_endpoint(websocket: WebSocket):
                         },
                     }
                 )
+            elif message.type == "JOIN_RESPONSE":
+                if role != "creator" or session is None:
+                    await send_error(
+                        websocket,
+                        "NOT_ALLOWED",
+                        "you are not the creator or this session is no more",
+                    )
+                    continue
+
+                request_id = message.payload.get("requestId")
+                accepted = message.payload.get("accepted")
+
+                if not (isinstance(request_id, str) and isinstance(accepted, bool)):
+                    await send_error(
+                        websocket, "BAD_MESSAGE", "problem in request payload"
+                    )
+                    continue
+
+                joiner = session.joiner
+
+                error = respond_to_join(session, request_id, accepted)
+                if error:
+                    await send_error(
+                        websocket, error, "unable to respond to join request"
+                    )
+                    continue
+
+                if accepted:
+                    await websocket.send_json(
+                        {
+                            "v": 1,
+                            "type": "PEER_JOINED",
+                            "payload": {"role": "creator", "iceServers": ICE_SERVERS},
+                        }
+                    )
+
+                    await joiner.send_json(
+                        {
+                            "v": 1,
+                            "type": "PEER_JOINED",
+                            "payload": {"role": "joiner", "iceServers": ICE_SERVERS},
+                        }
+                    )
+                else:
+                    await joiner.send_json(
+                        {
+                            "v": 1,
+                            "type": "JOIN_REJECTED",
+                            "payload": {},
+                        }
+                    )
+
+                    await joiner.close()
+                    session = None
+                    role = None
 
             else:
                 await send_error(
