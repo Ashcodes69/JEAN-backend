@@ -4,9 +4,9 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from app.schemas.protocol import Message
-from app.services.sessions import delete_session
 from app.websocket.connection import Connection
 from app.websocket.handlers import HANDLERS
+from app.websocket.lifecycle import REASON_DISCONNECTED, close_session
 from app.websocket.messages import send_error
 
 router = APIRouter()
@@ -50,16 +50,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 )
                 continue
 
+            conn.forget_closed_session()
             handler = HANDLERS.get(message.type)
             if handler is None:
                 await send_error(websocket, "BAD_MESSAGE", "unknown message type")
             else:
                 await handler(conn, message)
-                
 
     except WebSocketDisconnect:
         pass
 
     finally:
-        if conn.session is not None and conn.role == "creator":
-            delete_session(session_id=conn.session.session_id)
+        if conn.session is not None:
+            await close_session(conn.session, conn.role, REASON_DISCONNECTED)

@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import WebSocket
 
 from app.core.config import ICE_SERVERS
@@ -11,7 +13,8 @@ from app.services.sessions import (
 )
 from app.stores.memory import sessions
 from app.websocket.connection import Connection
-from app.websocket.messages import send_error, send_message
+from app.websocket.lifecycle import REASON_LEFT, close_session, expire_after
+from app.websocket.messages import safe_send_message, send_error, send_message
 
 JOIN_ERROR_MESSAGES = {
     "SESSION_NOT_FOUND": "Session not found or expired",
@@ -27,7 +30,13 @@ async def handle_create_session(conn: Connection, message: Message) -> None:
         return
 
     conn.session = create_session(conn.websocket)
+
+    conn.session.expiry_task = asyncio.create_task(
+        expire_after(conn.session.session_id)
+    )
+
     conn.role = "creator"
+
     await send_message(
         conn.websocket,
         "SESSION_CREATED",
@@ -75,7 +84,7 @@ async def handle_join_session(conn: Connection, message: Message) -> None:
     conn.role = "joiner"
 
     await send_message(conn.websocket, "JOIN_PENDING", {"code": conn.session.code})
-    await send_message(
+    await safe_send_message(
         conn.session.creator,
         "JOIN_REQUEST",
         {
@@ -116,12 +125,12 @@ async def handle_join_response(conn: Connection, message: Message) -> None:
             {"role": "creator", "iceServers": ICE_SERVERS},
         )
 
-        await send_message(
+        await safe_send_message(
             joiner, "PEER_JOINED", {"role": "joiner", "iceServers": ICE_SERVERS}
         )
 
     else:
-        await send_message(joiner, "JOIN_REJECTED", {})
+        await safe_send_message(joiner, "JOIN_REJECTED", {})
 
         await joiner.close()
         conn.session = None
@@ -152,7 +161,7 @@ async def handle_offer(conn: Connection, message: Message) -> None:
         await send_error(conn.websocket, "BAD_MESSAGE", "sdp is not matched")
         return
 
-    await send_message(target, "OFFER", {"sdp": sdp})
+    await safe_send_message(target, "OFFER", {"sdp": sdp})
 
 
 async def handle_answer(conn: Connection, message: Message) -> None:
@@ -165,7 +174,7 @@ async def handle_answer(conn: Connection, message: Message) -> None:
         await send_error(conn.websocket, "BAD_MESSAGE", "sdp is not matched")
         return
 
-    await send_message(target, "ANSWER", {"sdp": sdp})
+    await safe_send_message(target, "ANSWER", {"sdp": sdp})
 
 
 async def handle_ice_candidate(conn: Connection, message: Message) -> None:
@@ -181,7 +190,17 @@ async def handle_ice_candidate(conn: Connection, message: Message) -> None:
         await send_error(conn.websocket, "BAD_MESSAGE", "not a valid ice candidate")
         return
 
-    await send_message(target, "ICE_CANDIDATE", {"candidate": candidate})
+    await safe_send_message(target, "ICE_CANDIDATE", {"candidate": candidate})
+
+
+async def handle_leave_session(conn: Connection, message: Message) -> None:
+    if conn.session is None:
+        await send_error(conn.websocket, "NOT_ALLOWED", "session is already closed")
+        return
+
+    await close_session(conn.session, conn.role, REASON_LEFT)
+    conn.session = None
+    conn.role = None
 
 
 HANDLERS = {
@@ -191,4 +210,5 @@ HANDLERS = {
     "OFFER": handle_offer,
     "ANSWER": handle_answer,
     "ICE_CANDIDATE": handle_ice_candidate,
+    "LEAVE_SESSION": handle_leave_session,
 }

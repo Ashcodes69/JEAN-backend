@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 
 from fastapi import WebSocket
@@ -15,5 +16,8 @@ class Session:
     request_id: str | None = None
     code: str | None = None
     device_name: str | None = None
+
+    expiry_task: asyncio.Task | None = None
+
 
 sessions: dict[str, Session] = {}

@@ -60,8 +60,12 @@ def respond_to_join(session: Session, request_id: str, accepted: bool) -> str | 
 
     if accepted:
         session.state = "PAIRED"
+        if session.expiry_task is not None:
+            session.expiry_task.cancel()
     else:
         session.state = "CLOSED"
+        if session.expiry_task is not None:
+            session.expiry_task.cancel()
         delete_session(session.session_id)
 
     return None
