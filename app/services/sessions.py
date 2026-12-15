@@ -65,3 +65,12 @@ def respond_to_join(session: Session, request_id: str, accepted: bool) -> str | 
         delete_session(session.session_id)
 
     return None
+
+
+def get_peer(session: Session, role: str) -> WebSocket | None:
+    if role == "creator":
+        return session.joiner
+    if role == "joiner":
+        return session.creator
+
+    return None

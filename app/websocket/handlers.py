@@ -1,8 +1,11 @@
+from fastapi import WebSocket
+
 from app.core.config import ICE_SERVERS
 from app.schemas.protocol import Message
 from app.services.sessions import (
     PAIRING_TIMEOUT_SECONDS,
     create_session,
+    get_peer,
     request_join,
     respond_to_join,
 )
@@ -15,6 +18,7 @@ JOIN_ERROR_MESSAGES = {
     "INVALID_TOKEN": "Invalid join token",
     "SESSION_FULL": "Session is already full",
 }
+MAX_SDP_LENGTH = 50_000
 
 
 async def handle_create_session(conn: Connection, message: Message) -> None:
@@ -124,8 +128,67 @@ async def handle_join_response(conn: Connection, message: Message) -> None:
         conn.role = None
 
 
+async def get_relay_target(
+    conn: Connection, allowed_roles: set[str]
+) -> WebSocket | None:
+    if (
+        conn.session is None
+        or conn.session.state != "PAIRED"
+        or conn.role not in allowed_roles
+    ):
+        await send_error(conn.websocket, "NOT_ALLOWED", "Not allowed right now")
+        return None
+
+    return get_peer(conn.session, conn.role)
+
+
+async def handle_offer(conn: Connection, message: Message) -> None:
+    target = await get_relay_target(conn, {"creator"})
+    if target is None:
+        return
+    sdp = message.payload.get("sdp")
+
+    if not (isinstance(sdp, str) and 0 < len(sdp) <= MAX_SDP_LENGTH):
+        await send_error(conn.websocket, "BAD_MESSAGE", "sdp is not matched")
+        return
+
+    await send_message(target, "OFFER", {"sdp": sdp})
+
+
+async def handle_answer(conn: Connection, message: Message) -> None:
+    target = await get_relay_target(conn, {"joiner"})
+    if target is None:
+        return
+    sdp = message.payload.get("sdp")
+
+    if not (isinstance(sdp, str) and 0 < len(sdp) <= MAX_SDP_LENGTH):
+        await send_error(conn.websocket, "BAD_MESSAGE", "sdp is not matched")
+        return
+
+    await send_message(target, "ANSWER", {"sdp": sdp})
+
+
+async def handle_ice_candidate(conn: Connection, message: Message) -> None:
+    target = await get_relay_target(conn, {"creator", "joiner"})
+    if target is None:
+        return
+    if "candidate" not in message.payload:
+        await send_error(conn.websocket, "BAD_MESSAGE", "candidate is missing")
+        return
+
+    candidate = message.payload["candidate"]
+    if not (candidate is None or isinstance(candidate, dict)):
+        await send_error(conn.websocket, "BAD_MESSAGE", "not a valid ice candidate")
+        return
+
+    await send_message(target, "ICE_CANDIDATE", {"candidate": candidate})
+
+
 HANDLERS = {
     "CREATE_SESSION": handle_create_session,
     "JOIN_SESSION": handle_join_session,
     "JOIN_RESPONSE": handle_join_response,
+    "OFFER": handle_offer,
+    "ANSWER": handle_answer,
+    "ICE_CANDIDATE": handle_ice_candidate,
 }
