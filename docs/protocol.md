@@ -61,7 +61,11 @@ WAITING → PENDING → PAIRED → CLOSED
 - `deviceName` is 1 to 32 characters. Treat it as untrusted text.
 - Each WebSocket's session and role are stored on the server.
 - Reject messages from the wrong role or in the wrong state.
-- Limit message size and request rate. Check the `Origin` header.
+- Maximum WebSocket message size: 64 KB (65,536 bytes). Oversized messages get `BAD_MESSAGE`.
+- Maximum `sdp` length: 50,000 characters.
+- Rate limit per connection: 100 messages per 10 seconds. Exceeding it returns `RATE_LIMITED` and closes the socket with code `1008`.
+- Limits per IP: maximum 20 concurrent WebSocket connections (excess closed with `1008`), and maximum 10 `CREATE_SESSION` requests per minute (`RATE_LIMITED`).
+- Check the `Origin` header before accepting a connection; reject missing or disallowed origins with close code `1008`.
 - Never log tokens, SDP or ICE candidates.
 
 ### Error codes
