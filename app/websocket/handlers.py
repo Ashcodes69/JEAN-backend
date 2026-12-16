@@ -3,6 +3,7 @@ import asyncio
 from fastapi import WebSocket
 
 from app.core.config import ICE_SERVERS
+from app.core.limits import check_session_creation_limit
 from app.schemas.protocol import Message
 from app.services.sessions import (
     PAIRING_TIMEOUT_SECONDS,
@@ -27,6 +28,11 @@ MAX_SDP_LENGTH = 50_000
 async def handle_create_session(conn: Connection, message: Message) -> None:
     if conn.role is not None:
         await send_error(conn.websocket, "NOT_ALLOWED", "Session already exists")
+        return
+
+    ip = conn.websocket.client.host if conn.websocket.client else "unknown"
+    if not check_session_creation_limit(ip):
+        await send_error(conn.websocket, "RATE_LIMITED", "too many seasons created")
         return
 
     conn.session = create_session(conn.websocket)

@@ -17,7 +17,7 @@ async def safe_send_message(websocket: WebSocket, msg_type: str, payload: dict) 
             await send_message(websocket, msg_type, payload), timeout=5
         )
         return True
-    except Exception:
+    except Exception:  # noqa: BLE001
         # the peer's socket may already be closed or broken,
         # and a failed send to the other device
         # must never crash the session closer or current handler

@@ -3,6 +3,13 @@ import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from app.core.config import ALLOWED_ORIGINS, MAX_MESSAGE_BYTES
+from app.core.limits import (
+    can_accept_connection,
+    check_rate_limit,
+    register_connection,
+    unregister_connection,
+)
 from app.schemas.protocol import Message
 from app.websocket.connection import Connection
 from app.websocket.handlers import HANDLERS
@@ -14,12 +21,32 @@ router = APIRouter()
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if origin not in ALLOWED_ORIGINS:
+        await websocket.close(code=1008)
+        return
+
+    ip = websocket.client.host if websocket.client else "unknown"
+    if not can_accept_connection(ip):
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
+    register_connection(ip)
     conn = Connection(websocket)
 
     try:
         while True:
             data = await websocket.receive_text()
+
+            if not check_rate_limit(conn.recent):
+                await send_error(websocket, "RATE_LIMITED", "too many messages")
+                await websocket.close(code=1008)
+                return
+
+            if len(data.encode("utf-8")) > MAX_MESSAGE_BYTES:
+                await send_error(websocket, "BAD_MESSAGE", "message is too large")
+                continue
 
             try:
                 parsed = json.loads(data)
@@ -61,5 +88,6 @@ async def websocket_endpoint(websocket: WebSocket):
         pass
 
     finally:
+        unregister_connection(ip)
         if conn.session is not None:
             await close_session(conn.session, conn.role, REASON_DISCONNECTED)
