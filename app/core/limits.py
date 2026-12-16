@@ -1,13 +1,16 @@
 import time
 from collections import deque
 
-MAX_CONNECTION_PER_IP = 20
-MAX_SESSIONS_PER_IP = 10
-
-SESSION_WINDOW_SECONDS = 60.0
+from app.core.config import (
+    MAX_CONNECTION_PER_IP,
+    MAX_SESSIONS_PER_IP,
+    SESSION_WINDOW_SECONDS,
+)
 
 connections_per_ip: dict[str, int] = {}
 session_creations_per_ip: dict[str, deque[float]] = {}
+
+_session_check_count = 0
 
 
 def check_rate_limit(
@@ -39,6 +42,7 @@ def unregister_connection(ip: str) -> None:
 
 
 def check_session_creation_limit(ip: str) -> bool:
+    global _session_check_count
     recent = session_creations_per_ip.get(ip)
     if recent is None:
         recent = deque()
@@ -48,6 +52,15 @@ def check_session_creation_limit(ip: str) -> bool:
         recent, limit=MAX_SESSIONS_PER_IP, window_seconds=SESSION_WINDOW_SECONDS
     )
 
-    if not recent:
-        session_creations_per_ip.pop(ip, None)
+    _session_check_count += 1
+    if _session_check_count % 100 == 0:
+        now = time.monotonic()
+        stale_ips = [
+            stale_ip
+            for stale_ip, dq in session_creations_per_ip.items()
+            if not dq or now - dq[-1] > SESSION_WINDOW_SECONDS
+        ]
+        for stale_ip in stale_ips:
+            session_creations_per_ip.pop(stale_ip, None)
+
     return allowed

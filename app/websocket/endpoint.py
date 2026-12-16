@@ -31,11 +31,11 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close(code=1008)
         return
 
-    await websocket.accept()
     register_connection(ip)
     conn = Connection(websocket)
 
     try:
+        await websocket.accept()
         while True:
             data = await websocket.receive_text()
 
